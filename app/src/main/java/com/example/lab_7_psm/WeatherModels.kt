@@ -12,12 +12,14 @@ data class WeatherData(
     val feelsLike: Double,
     val humidity: Int,
     val pressure: Int,
-    val windSpeed: Double
+    val windSpeed: Double,
+    val updatedAt: String
 )
 
 data class WeatherUiState(
     val data: WeatherData? = null,
     val errorMessage: String? = null,
-    val isLoading: Boolean = false,
+    val isInitialLoading: Boolean = false,
+    val isRefreshing: Boolean = false,
     val isOnline: Boolean = true
 )

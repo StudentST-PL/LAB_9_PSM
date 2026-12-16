@@ -9,15 +9,24 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,6 +36,8 @@ import kotlinx.serialization.SerializationException
 import retrofit2.HttpException
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -34,38 +45,89 @@ class WeatherViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(WeatherUiState())
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
 
-    private var loadedCity: String? = null
+    private var currentCity: String = ""
+    private var isForeground: Boolean = true
+    private var elapsedForegroundSeconds: Int = 0
+    private var autoRefreshJob: Job? = null
 
-    fun loadWeather(city: String) {
-        if (loadedCity == city) return
-        loadedCity = city
+    fun onForegroundChanged(foreground: Boolean) {
+        isForeground = foreground
+        Log.d("WeatherTag", "Zmiana widoczności ekranu: isForeground=$foreground (licznik=${elapsedForegroundSeconds}s)")
+    }
+
+    fun loadInitialWeather(city: String) {
+        if (currentCity == city && (uiState.value.data != null || uiState.value.isInitialLoading)) {
+            return
+        }
+        currentCity = city
+        elapsedForegroundSeconds = 0
 
         if (city.isBlank()) {
             _uiState.update {
-                it.copy(isLoading = false, errorMessage = "Nie podano nazwy miasta.")
+                it.copy(isInitialLoading = false, errorMessage = "Nie podano nazwy miasta.")
             }
             return
         }
 
         viewModelScope.launch {
-            Log.d("WeatherTag", "Wysyłam zapytanie o pogodę dla: $city")
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            fetchWeatherFromApi(city)
+            _uiState.update { it.copy(isInitialLoading = true, errorMessage = null) }
+            try {
+                fetchWeatherFromApi(city, source = "start ekranu")
+            } finally {
+                _uiState.update { it.copy(isInitialLoading = false) }
+            }
+        }
+
+        startAutoRefreshTimer()
+    }
+
+    fun refreshManually() {
+        val city = currentCity
+        if (city.isBlank() || _uiState.value.isRefreshing || _uiState.value.isInitialLoading) return
+
+        elapsedForegroundSeconds = 0
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            try {
+                fetchWeatherFromApi(city, source = "gest pociągnięcia w dół")
+            } finally {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
         }
     }
 
-    private suspend fun fetchWeatherFromApi(city: String) {
+    private fun startAutoRefreshTimer() {
+        if (autoRefreshJob?.isActive == true) return
+
+        autoRefreshJob = viewModelScope.launch {
+            while (true) {
+                delay(1_000L)
+                if (isForeground && currentCity.isNotBlank() && _uiState.value.data != null) {
+                    elapsedForegroundSeconds++
+                    if (elapsedForegroundSeconds >= 300) {
+                        elapsedForegroundSeconds = 0
+                        fetchWeatherFromApi(currentCity, source = "automatyczne co 5 min")
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun fetchWeatherFromApi(city: String, source: String) {
+        val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        Log.d("WeatherTag", "[$now] Pobieranie pogody dla: $city ($source)")
+
         try {
             val response = RetrofitClient.api.getCurrentWeather(
                 city = city,
                 lang = Locale.getDefault().language
             )
-            Log.d("WeatherTag", "Odpowiedź Retrofit: $response")
 
             val description = response.weather.firstOrNull()?.description
                 ?.replaceFirstChar { it.uppercase() }
                 .orEmpty()
 
+            val updatedTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             val weatherData = WeatherData(
                 cityName = response.name.ifBlank { city },
                 description = description,
@@ -73,14 +135,14 @@ class WeatherViewModel : ViewModel() {
                 feelsLike = response.main.feelsLike,
                 humidity = response.main.humidity,
                 pressure = response.main.pressure,
-                windSpeed = response.wind.speed
+                windSpeed = response.wind.speed,
+                updatedAt = updatedTime
             )
 
             _uiState.update {
                 it.copy(
                     data = weatherData,
-                    errorMessage = null,
-                    isLoading = false
+                    errorMessage = null
                 )
             }
         } catch (e: HttpException) {
@@ -93,22 +155,16 @@ class WeatherViewModel : ViewModel() {
                 else ->
                     "Błąd serwera (HTTP ${e.code()})."
             }
-            _uiState.update { it.copy(isLoading = false, errorMessage = message) }
+            _uiState.update { it.copy(errorMessage = message) }
         } catch (e: SerializationException) {
             Log.e("WeatherTag", "Błąd deserializacji JSON", e)
             _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    errorMessage = "Otrzymano nieoczekiwaną odpowiedź z serwera."
-                )
+                it.copy(errorMessage = "Otrzymano nieoczekiwaną odpowiedź z serwera.")
             }
         } catch (e: IOException) {
             Log.e("WeatherTag", "Błąd sieci", e)
             _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    errorMessage = "Brak połączenia z siecią lub przekroczono czas oczekiwania."
-                )
+                it.copy(errorMessage = "Brak połączenia z siecią lub przekroczono czas oczekiwania.")
             }
         }
     }
@@ -145,6 +201,7 @@ class WeatherActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeatherScreen(
     city: String,
@@ -154,9 +211,24 @@ fun WeatherScreen(
     weatherViewModel: WeatherViewModel = viewModel()
 ) {
     val uiState by weatherViewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> weatherViewModel.onForegroundChanged(true)
+                Lifecycle.Event.ON_STOP -> weatherViewModel.onForegroundChanged(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     LaunchedEffect(city) {
-        weatherViewModel.loadWeather(city)
+        weatherViewModel.loadInitialWeather(city)
     }
 
     LaunchedEffect(uiState.data, uiState.errorMessage) {
@@ -164,13 +236,13 @@ fun WeatherScreen(
         val error = uiState.errorMessage
         if (data != null) {
             onSaveLastCity(data.cityName)
-        } else if (error != null) {
+        } else if (error != null && !uiState.isInitialLoading) {
             onInitialError(error)
         }
     }
 
     when {
-        uiState.isLoading && uiState.data == null -> {
+        uiState.isInitialLoading && uiState.data == null -> {
             Box(
                 modifier = modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -190,32 +262,64 @@ fun WeatherScreen(
 
         uiState.data != null -> {
             val data = uiState.data!!
-            Column(
-                modifier = modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            val pullRefreshState = rememberPullToRefreshState()
+
+            PullToRefreshBox(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = { weatherViewModel.refreshManually() },
+                state = pullRefreshState,
+                modifier = modifier.fillMaxSize()
             ) {
-                Text(
-                    text = data.cityName,
-                    style = MaterialTheme.typography.headlineMedium
-                )
-                Text(
-                    text = data.description,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${data.temp.roundToInt()}°C",
-                    style = MaterialTheme.typography.displayLarge
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (uiState.errorMessage != null) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = uiState.errorMessage!!,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = data.cityName,
+                        style = MaterialTheme.typography.headlineMedium
+                    )
+                    Text(
+                        text = data.description,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "${data.temp.roundToInt()}°C",
+                        style = MaterialTheme.typography.displayLarge
+                    )
 
-                WeatherDetailRow("Odczuwalna", "${data.feelsLike.roundToInt()}°C")
-                WeatherDetailRow("Wilgotność", "${data.humidity}%")
-                WeatherDetailRow("Ciśnienie", "${data.pressure} hPa")
-                WeatherDetailRow("Wiatr", "${data.windSpeed} m/s")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    WeatherDetailRow("Odczuwalna", "${data.feelsLike.roundToInt()}°C")
+                    WeatherDetailRow("Wilgotność", "${data.humidity}%")
+                    WeatherDetailRow("Ciśnienie", "${data.pressure} hPa")
+                    WeatherDetailRow("Wiatr", "${data.windSpeed} m/s")
+
+                    Text(
+                        text = "Zaktualizowano o ${data.updatedAt}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
