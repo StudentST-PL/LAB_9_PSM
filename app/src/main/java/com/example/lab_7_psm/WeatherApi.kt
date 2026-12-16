@@ -47,7 +47,7 @@ interface OpenWeatherApi {
 }
 
 object RetrofitClient {
-    private val json = Json {
+    val json = Json {
         ignoreUnknownKeys = true
     }
 
