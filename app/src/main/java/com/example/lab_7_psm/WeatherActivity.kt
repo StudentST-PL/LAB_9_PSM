@@ -11,12 +11,16 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -25,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -123,14 +128,17 @@ class WeatherViewModel : ViewModel() {
                 lang = Locale.getDefault().language
             )
 
-            val description = response.weather.firstOrNull()?.description
+            val firstWeather = response.weather.firstOrNull()
+            val description = firstWeather?.description
                 ?.replaceFirstChar { it.uppercase() }
                 .orEmpty()
+            val iconCode = firstWeather?.icon.orEmpty()
 
             val updatedTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             val weatherData = WeatherData(
                 cityName = response.name.ifBlank { city },
                 description = description,
+                iconCode = iconCode,
                 temp = response.main.temp,
                 feelsLike = response.main.feelsLike,
                 humidity = response.main.humidity,
@@ -293,15 +301,31 @@ fun WeatherScreen(
                         }
                     }
 
-                    Text(
-                        text = data.cityName,
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = data.description,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AsyncImage(
+                            model = "https://openweathermap.org/img/wn/${data.iconCode}@2x.png",
+                            contentDescription = data.description.ifBlank { "Ikona warunków pogodowych" },
+                            placeholder = rememberVectorPainter(Icons.Default.Refresh),
+                            error = rememberVectorPainter(Icons.Default.Warning),
+                            modifier = Modifier.size(64.dp)
+                        )
+
+                        Column {
+                            Text(
+                                text = data.cityName,
+                                style = MaterialTheme.typography.headlineMedium
+                            )
+                            Text(
+                                text = data.description,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Text(
                         text = "${data.temp.roundToInt()}°C",
                         style = MaterialTheme.typography.displayLarge

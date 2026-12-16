@@ -19,7 +19,8 @@ data class WeatherResponse(
 
 @Serializable
 data class WeatherItem(
-    val description: String
+    val description: String,
+    val icon: String = ""
 )
 
 @Serializable
