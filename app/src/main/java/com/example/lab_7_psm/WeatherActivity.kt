@@ -1,6 +1,7 @@
 package com.example.lab_7_psm
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -22,9 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
@@ -46,7 +47,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-class WeatherViewModel : ViewModel() {
+class WeatherViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(WeatherUiState())
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
 
@@ -54,6 +55,25 @@ class WeatherViewModel : ViewModel() {
     private var isForeground: Boolean = true
     private var elapsedForegroundSeconds: Int = 0
     private var autoRefreshJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            observeNetworkAvailability(application).collect { online ->
+                val wasOffline = !_uiState.value.isOnline
+                _uiState.update { it.copy(isOnline = online) }
+
+                if (online && wasOffline && currentCity.isNotBlank() && !_uiState.value.isInitialLoading) {
+                    elapsedForegroundSeconds = 0
+                    _uiState.update { it.copy(isRefreshing = true) }
+                    try {
+                        fetchWeatherFromApi(currentCity, source = "odzyskanie sieci")
+                    } finally {
+                        _uiState.update { it.copy(isRefreshing = false) }
+                    }
+                }
+            }
+        }
+    }
 
     fun onForegroundChanged(foreground: Boolean) {
         isForeground = foreground
@@ -88,7 +108,9 @@ class WeatherViewModel : ViewModel() {
 
     fun refreshManually() {
         val city = currentCity
-        if (city.isBlank() || _uiState.value.isRefreshing || _uiState.value.isInitialLoading) return
+        if (!_uiState.value.isOnline || city.isBlank() || _uiState.value.isRefreshing || _uiState.value.isInitialLoading) {
+            return
+        }
 
         elapsedForegroundSeconds = 0
         viewModelScope.launch {
@@ -107,7 +129,7 @@ class WeatherViewModel : ViewModel() {
         autoRefreshJob = viewModelScope.launch {
             while (true) {
                 delay(1_000L)
-                if (isForeground && currentCity.isNotBlank() && _uiState.value.data != null) {
+                if (isForeground && _uiState.value.isOnline && currentCity.isNotBlank() && _uiState.value.data != null) {
                     elapsedForegroundSeconds++
                     if (elapsedForegroundSeconds >= 300) {
                         elapsedForegroundSeconds = 0
@@ -270,82 +292,113 @@ fun WeatherScreen(
 
         uiState.data != null -> {
             val data = uiState.data!!
-            val pullRefreshState = rememberPullToRefreshState()
-
-            PullToRefreshBox(
-                isRefreshing = uiState.isRefreshing,
-                onRefresh = { weatherViewModel.refreshManually() },
-                state = pullRefreshState,
-                modifier = modifier.fillMaxSize()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+            if (uiState.isOnline) {
+                val pullRefreshState = rememberPullToRefreshState()
+                PullToRefreshBox(
+                    isRefreshing = uiState.isRefreshing,
+                    onRefresh = { weatherViewModel.refreshManually() },
+                    state = pullRefreshState,
+                    modifier = modifier.fillMaxSize()
                 ) {
-                    if (uiState.errorMessage != null) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = uiState.errorMessage!!,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        AsyncImage(
-                            model = "https://openweathermap.org/img/wn/${data.iconCode}@2x.png",
-                            contentDescription = data.description.ifBlank { "Ikona warunków pogodowych" },
-                            placeholder = rememberVectorPainter(Icons.Default.Refresh),
-                            error = rememberVectorPainter(Icons.Default.Warning),
-                            modifier = Modifier.size(64.dp)
-                        )
-
-                        Column {
-                            Text(
-                                text = data.cityName,
-                                style = MaterialTheme.typography.headlineMedium
-                            )
-                            Text(
-                                text = data.description,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = "${data.temp.roundToInt()}°C",
-                        style = MaterialTheme.typography.displayLarge
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    WeatherDetailRow("Odczuwalna", "${data.feelsLike.roundToInt()}°C")
-                    WeatherDetailRow("Wilgotność", "${data.humidity}%")
-                    WeatherDetailRow("Ciśnienie", "${data.pressure} hPa")
-                    WeatherDetailRow("Wiatr", "${data.windSpeed} m/s")
-
-                    Text(
-                        text = "Zaktualizowano o ${data.updatedAt}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    WeatherDetailsContent(data = data, uiState = uiState)
+                }
+            } else {
+                Box(modifier = modifier.fillMaxSize()) {
+                    WeatherDetailsContent(data = data, uiState = uiState)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun WeatherDetailsContent(
+    data: WeatherData,
+    uiState: WeatherUiState
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (!uiState.isOnline) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Brak połączenia z internetem – odświeżanie niedostępne",
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        } else if (uiState.errorMessage != null) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = uiState.errorMessage,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            AsyncImage(
+                model = "https://openweathermap.org/img/wn/${data.iconCode}@2x.png",
+                contentDescription = data.description.ifBlank { "Ikona warunków pogodowych" },
+                placeholder = rememberVectorPainter(Icons.Default.Refresh),
+                error = rememberVectorPainter(Icons.Default.Warning),
+                modifier = Modifier.size(64.dp)
+            )
+
+            Column {
+                Text(
+                    text = data.cityName,
+                    style = MaterialTheme.typography.headlineMedium
+                )
+                Text(
+                    text = data.description,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Text(
+            text = "${data.temp.roundToInt()}°C",
+            style = MaterialTheme.typography.displayLarge
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        WeatherDetailRow("Odczuwalna", "${data.feelsLike.roundToInt()}°C")
+        WeatherDetailRow("Wilgotność", "${data.humidity}%")
+        WeatherDetailRow("Ciśnienie", "${data.pressure} hPa")
+        WeatherDetailRow("Wiatr", "${data.windSpeed} m/s")
+
+        Text(
+            text = "Zaktualizowano o ${data.updatedAt}",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (uiState.isOnline) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.error
+            }
+        )
     }
 }
 
