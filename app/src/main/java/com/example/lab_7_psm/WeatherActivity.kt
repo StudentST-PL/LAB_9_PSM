@@ -17,15 +17,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONException
-import org.json.JSONObject
+import kotlinx.serialization.SerializationException
+import retrofit2.HttpException
 import java.io.IOException
 import java.net.HttpURLConnection
-import java.net.URL
-import java.net.URLEncoder
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -50,69 +46,45 @@ class WeatherViewModel : ViewModel() {
         }
     }
 
-    private suspend fun fetchWeatherFromApi(city: String): WeatherUiState = withContext(Dispatchers.IO) {
-        var connection: HttpURLConnection? = null
-        try {
-            val encodedCity = URLEncoder.encode(city, "UTF-8")
-            val lang = Locale.getDefault().language
-            val urlString =
-                "https://api.openweathermap.org/data/2.5/weather?q=$encodedCity&appid=${BuildConfig.OPENWEATHER_API_KEY}&units=metric&lang=$lang"
+    private suspend fun fetchWeatherFromApi(city: String): WeatherUiState {
+        return try {
+            val response = RetrofitClient.api.getCurrentWeather(
+                city = city,
+                lang = Locale.getDefault().language
+            )
+            Log.d("WeatherTag", "Odpowiedź Retrofit: $response")
 
-            connection = (URL(urlString).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 10_000
-            }
+            val description = response.weather.firstOrNull()?.description
+                ?.replaceFirstChar { it.uppercase() }
+                .orEmpty()
 
-            val code = connection.responseCode
-            Log.d("WeatherTag", "Kod odpowiedzi HTTP: $code")
-
-            when (code) {
-                HttpURLConnection.HTTP_OK -> {
-                    val rawJson = connection.inputStream.bufferedReader().use { it.readText() }
-                    Log.d("WeatherTag", "Surowa odpowiedź: $rawJson")
-
-                    val json = JSONObject(rawJson)
-                    val description = json.getJSONArray("weather")
-                        .getJSONObject(0)
-                        .getString("description")
-                        .replaceFirstChar { it.uppercase() }
-                    val mainObj = json.getJSONObject("main")
-                    val windObj = json.getJSONObject("wind")
-
-                    WeatherUiState.Success(
-                        WeatherData(
-                            cityName = json.optString("name", city),
-                            description = description,
-                            temp = mainObj.getDouble("temp"),
-                            feelsLike = mainObj.getDouble("feels_like"),
-                            humidity = mainObj.getInt("humidity"),
-                            pressure = mainObj.getInt("pressure"),
-                            windSpeed = windObj.getDouble("speed")
-                        )
-                    )
-                }
-
-                HttpURLConnection.HTTP_NOT_FOUND -> {
+            WeatherUiState.Success(
+                WeatherData(
+                    cityName = response.name.ifBlank { city },
+                    description = description,
+                    temp = response.main.temp,
+                    feelsLike = response.main.feelsLike,
+                    humidity = response.main.humidity,
+                    pressure = response.main.pressure,
+                    windSpeed = response.wind.speed
+                )
+            )
+        } catch (e: HttpException) {
+            Log.e("WeatherTag", "Błąd HTTP: ${e.code()}", e)
+            when (e.code()) {
+                HttpURLConnection.HTTP_NOT_FOUND ->
                     WeatherUiState.Error("Nie znaleziono takiego miasta. Proszę sprawdzić pisownię.")
-                }
-
-                HttpURLConnection.HTTP_UNAUTHORIZED -> {
+                HttpURLConnection.HTTP_UNAUTHORIZED ->
                     WeatherUiState.Error("Błąd autoryzacji (HTTP 401) – nieprawidłowy lub nieaktywny klucz API.")
-                }
-
-                else -> {
-                    WeatherUiState.Error("Błąd serwera (HTTP $code).")
-                }
+                else ->
+                    WeatherUiState.Error("Błąd serwera (HTTP ${e.code()}).")
             }
-        } catch (e: JSONException) {
-            Log.e("WeatherTag", "Błąd parsowania JSON", e)
+        } catch (e: SerializationException) {
+            Log.e("WeatherTag", "Błąd deserializacji JSON", e)
             WeatherUiState.Error("Otrzymano nieoczekiwaną odpowiedź z serwera.")
         } catch (e: IOException) {
             Log.e("WeatherTag", "Błąd sieci", e)
             WeatherUiState.Error("Brak połączenia z siecią lub przekroczono czas oczekiwania.")
-        } finally {
-            connection?.disconnect()
         }
     }
 }
