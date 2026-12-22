@@ -44,6 +44,15 @@ interface OpenWeatherApi {
         @Query("units") units: String = "metric",
         @Query("lang") lang: String = "pl"
     ): WeatherResponse
+
+    @GET("weather")
+    suspend fun getWeatherByCoordinates(
+        @Query("lat") lat: Double,
+        @Query("lon") lon: Double,
+        @Query("appid") apiKey: String = BuildConfig.OPENWEATHER_API_KEY,
+        @Query("units") units: String = "metric",
+        @Query("lang") lang: String = "pl"
+    ): WeatherResponse
 }
 
 object RetrofitClient {

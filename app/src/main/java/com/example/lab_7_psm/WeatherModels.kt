@@ -7,6 +7,9 @@ const val KEY_LAST_CITY = "last_city"
 
 const val KEY_LOCATION_PERMISSION_ASKED = "location_permission_asked"
 
+const val EXTRA_LAT = "extra_lat"
+
+const val EXTRA_LON = "extra_lon"
 data class WeatherData(
     val cityName: String,
     val description: String,

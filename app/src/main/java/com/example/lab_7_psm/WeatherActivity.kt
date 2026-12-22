@@ -47,11 +47,21 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+sealed interface WeatherRequest {
+    data class ByCity(val city: String) : WeatherRequest
+    data class ByCoordinates(val lat: Double, val lon: Double) : WeatherRequest
+}
+
+private fun WeatherRequest.hasValidTarget(): Boolean = when (this) {
+    is WeatherRequest.ByCity -> city.isNotBlank()
+    is WeatherRequest.ByCoordinates -> true
+}
+
 class WeatherViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(WeatherUiState())
     val uiState: StateFlow<WeatherUiState> = _uiState.asStateFlow()
 
-    private var currentCity: String = ""
+    private var currentRequest: WeatherRequest? = null
     private var isForeground: Boolean = true
     private var elapsedForegroundSeconds: Int = 0
     private var autoRefreshJob: Job? = null
@@ -62,11 +72,12 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 val wasOffline = !_uiState.value.isOnline
                 _uiState.update { it.copy(isOnline = online) }
 
-                if (online && wasOffline && currentCity.isNotBlank() && !_uiState.value.isInitialLoading) {
+                val request = currentRequest
+                if (online && wasOffline && request != null && request.hasValidTarget() && !_uiState.value.isInitialLoading) {
                     elapsedForegroundSeconds = 0
                     _uiState.update { it.copy(isRefreshing = true) }
                     try {
-                        fetchWeatherFromApi(currentCity, source = "odzyskanie sieci")
+                        fetchWeatherFromApi(request, source = "odzyskanie sieci")
                     } finally {
                         _uiState.update { it.copy(isRefreshing = false) }
                     }
@@ -80,14 +91,14 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         Log.d("WeatherTag", "Zmiana widoczności ekranu: isForeground=$foreground (licznik=${elapsedForegroundSeconds}s)")
     }
 
-    fun loadInitialWeather(city: String) {
-        if (currentCity == city && (uiState.value.data != null || uiState.value.isInitialLoading)) {
+    fun loadInitialWeather(request: WeatherRequest) {
+        if (currentRequest == request && (uiState.value.data != null || uiState.value.isInitialLoading)) {
             return
         }
-        currentCity = city
+        currentRequest = request
         elapsedForegroundSeconds = 0
 
-        if (city.isBlank()) {
+        if (!request.hasValidTarget()) {
             _uiState.update {
                 it.copy(isInitialLoading = false, errorMessage = "Nie podano nazwy miasta.")
             }
@@ -97,7 +108,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isInitialLoading = true, errorMessage = null) }
             try {
-                fetchWeatherFromApi(city, source = "start ekranu")
+                fetchWeatherFromApi(request, source = "start ekranu")
             } finally {
                 _uiState.update { it.copy(isInitialLoading = false) }
             }
@@ -107,8 +118,8 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshManually() {
-        val city = currentCity
-        if (!_uiState.value.isOnline || city.isBlank() || _uiState.value.isRefreshing || _uiState.value.isInitialLoading) {
+        val request = currentRequest ?: return
+        if (!_uiState.value.isOnline || !request.hasValidTarget() || _uiState.value.isRefreshing || _uiState.value.isInitialLoading) {
             return
         }
 
@@ -116,7 +127,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true) }
             try {
-                fetchWeatherFromApi(city, source = "gest pociągnięcia w dół")
+                fetchWeatherFromApi(request, source = "gest pociągnięcia w dół")
             } finally {
                 _uiState.update { it.copy(isRefreshing = false) }
             }
@@ -129,26 +140,39 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         autoRefreshJob = viewModelScope.launch {
             while (true) {
                 delay(1_000L)
-                if (isForeground && _uiState.value.isOnline && currentCity.isNotBlank() && _uiState.value.data != null) {
+                val request = currentRequest
+                if (isForeground && _uiState.value.isOnline && request != null && request.hasValidTarget() && _uiState.value.data != null) {
                     elapsedForegroundSeconds++
                     if (elapsedForegroundSeconds >= 300) {
                         elapsedForegroundSeconds = 0
-                        fetchWeatherFromApi(currentCity, source = "automatyczne co 5 min")
+                        fetchWeatherFromApi(request, source = "automatyczne co 5 min")
                     }
                 }
             }
         }
     }
 
-    private suspend fun fetchWeatherFromApi(city: String, source: String) {
+    private suspend fun fetchWeatherFromApi(request: WeatherRequest, source: String) {
         val now = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
-        Log.d("WeatherTag", "[$now] Pobieranie pogody dla: $city ($source)")
+        val targetLabel = when (request) {
+            is WeatherRequest.ByCity -> request.city
+            is WeatherRequest.ByCoordinates -> String.format(Locale.US, "%.4f, %.4f", request.lat, request.lon)
+        }
+        Log.d("WeatherTag", "[$now] Pobieranie pogody dla: $targetLabel ($source)")
 
         try {
-            val response = RetrofitClient.api.getCurrentWeather(
-                city = city,
-                lang = Locale.getDefault().language
-            )
+            val lang = Locale.getDefault().language
+            val response = when (request) {
+                is WeatherRequest.ByCity -> RetrofitClient.api.getCurrentWeather(
+                    city = request.city,
+                    lang = lang
+                )
+                is WeatherRequest.ByCoordinates -> RetrofitClient.api.getWeatherByCoordinates(
+                    lat = request.lat,
+                    lon = request.lon,
+                    lang = lang
+                )
+            }
 
             val firstWeather = response.weather.firstOrNull()
             val description = firstWeather?.description
@@ -156,9 +180,14 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 .orEmpty()
             val iconCode = firstWeather?.icon.orEmpty()
 
+            val fallbackName = when (request) {
+                is WeatherRequest.ByCity -> request.city
+                is WeatherRequest.ByCoordinates -> "Twoja lokalizacja"
+            }
+
             val updatedTime = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
             val weatherData = WeatherData(
-                cityName = response.name.ifBlank { city },
+                cityName = response.name.ifBlank { fallbackName },
                 description = description,
                 iconCode = iconCode,
                 temp = response.main.temp,
@@ -179,7 +208,11 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             Log.e("WeatherTag", "Błąd HTTP: ${e.code()}", e)
             val message = when (e.code()) {
                 HttpURLConnection.HTTP_NOT_FOUND ->
-                    "Nie znaleziono takiego miasta. Proszę sprawdzić pisownię."
+                    if (request is WeatherRequest.ByCoordinates) {
+                        "Nie znaleziono danych pogodowych dla podanego położenia."
+                    } else {
+                        "Nie znaleziono takiego miasta. Proszę sprawdzić pisownię."
+                    }
                 HttpURLConnection.HTTP_UNAUTHORIZED ->
                     "Błąd autoryzacji (HTTP 401) – nieprawidłowy lub nieaktywny klucz API."
                 else ->
@@ -205,12 +238,20 @@ class WeatherActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        val city = intent.getStringExtra(EXTRA_CITY).orEmpty()
+        val hasCoordinates = intent.hasExtra(EXTRA_LAT) && intent.hasExtra(EXTRA_LON)
+        val request = if (hasCoordinates) {
+            WeatherRequest.ByCoordinates(
+                lat = intent.getDoubleExtra(EXTRA_LAT, 0.0),
+                lon = intent.getDoubleExtra(EXTRA_LON, 0.0)
+            )
+        } else {
+            WeatherRequest.ByCity(intent.getStringExtra(EXTRA_CITY).orEmpty())
+        }
 
         setContent {
             Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                 WeatherScreen(
-                    city = city,
+                    request = request,
                     onSaveLastCity = { validCity ->
                         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                             .edit()
@@ -234,7 +275,7 @@ class WeatherActivity : ComponentActivity() {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WeatherScreen(
-    city: String,
+    request: WeatherRequest,
     onSaveLastCity: (String) -> Unit,
     onInitialError: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -257,15 +298,17 @@ fun WeatherScreen(
         }
     }
 
-    LaunchedEffect(city) {
-        weatherViewModel.loadInitialWeather(city)
+    LaunchedEffect(request) {
+        weatherViewModel.loadInitialWeather(request)
     }
 
     LaunchedEffect(uiState.data, uiState.errorMessage) {
         val data = uiState.data
         val error = uiState.errorMessage
         if (data != null) {
-            onSaveLastCity(data.cityName)
+            if (request is WeatherRequest.ByCity && data.cityName.isNotBlank()) {
+                onSaveLastCity(data.cityName)
+            }
         } else if (error != null && !uiState.isInitialLoading) {
             onInitialError(error)
         }
@@ -273,6 +316,10 @@ fun WeatherScreen(
 
     when {
         uiState.isInitialLoading && uiState.data == null -> {
+            val loadingText = when (request) {
+                is WeatherRequest.ByCity -> "Pobieranie pogody dla: ${request.city}..."
+                is WeatherRequest.ByCoordinates -> "Pobieranie pogody dla bieżącej lokalizacji..."
+            }
             Box(
                 modifier = modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
@@ -283,7 +330,7 @@ fun WeatherScreen(
                 ) {
                     CircularProgressIndicator()
                     Text(
-                        text = "Pobieranie pogody dla: $city...",
+                        text = loadingText,
                         style = MaterialTheme.typography.bodyLarge
                     )
                 }

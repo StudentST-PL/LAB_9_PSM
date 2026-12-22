@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 
 private val LOCATION_PERMISSIONS = arrayOf(
     Manifest.permission.ACCESS_FINE_LOCATION,
@@ -83,6 +84,7 @@ fun CityInputScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val prefs = remember(context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -95,6 +97,7 @@ fun CityInputScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var locationStatusMessage by remember { mutableStateOf<String?>(null) }
     var showLocationRationale by remember { mutableStateOf(false) }
+    var isLocating by remember { mutableStateOf(false) }
 
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -104,16 +107,54 @@ fun CityInputScreen(
         }
     }
 
+    fun fetchLocationAndOpenWeather() {
+        if (isLocating) return
+        locationStatusMessage = null
+        errorMessage = null
+        isLocating = true
+
+        scope.launch {
+            val result = fetchCurrentLocation(context)
+            isLocating = false
+
+            when (result) {
+                is LocationFetchResult.Success -> {
+                    val intent = Intent(context, WeatherActivity::class.java).apply {
+                        putExtra(EXTRA_LAT, result.latitude)
+                        putExtra(EXTRA_LON, result.longitude)
+                    }
+                    weatherLauncher.launch(intent)
+                }
+
+                LocationFetchResult.Disabled -> {
+                    locationStatusMessage =
+                        "Usługi lokalizacji są wyłączone. Włącz lokalizację w ustawieniach urządzenia."
+                }
+
+                LocationFetchResult.Unavailable -> {
+                    locationStatusMessage =
+                        "Nie udało się ustalić położenia. Upewnij się, że lokalizacja jest ustawiona (np. w emulatorze: Extended Controls → Location) i spróbuj ponownie."
+                }
+
+                LocationFetchResult.PermissionDenied -> {
+                    locationStatusMessage =
+                        "Brak uprawnień do położenia. Nadal możesz wpisać miasto ręcznie."
+                }
+            }
+        }
+    }
+
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
         val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
 
-        locationStatusMessage = when {
-            fineGranted -> "Przyznano dokładne położenie – w zadaniu 2 pobierzemy tu współrzędne."
-            coarseGranted -> "Przyznano przybliżone położenie – to w zupełności wystarczy do pogody."
-            else -> "Odmówiono dostępu do położenia. Nadal możesz wpisać miasto ręcznie."
+        if (fineGranted || coarseGranted) {
+            fetchLocationAndOpenWeather()
+        } else {
+            locationStatusMessage =
+                "Odmówiono dostępu do położenia. Nadal możesz wpisać miasto ręcznie."
         }
     }
 
@@ -126,7 +167,7 @@ fun CityInputScreen(
 
     fun handleLocationButtonClick() {
         if (hasLocationPermission(context)) {
-            locationStatusMessage = "Uprawnienie do położenia jest już przyznane."
+            fetchLocationAndOpenWeather()
             return
         }
 
@@ -237,7 +278,7 @@ fun CityInputScreen(
                 }
                 weatherLauncher.launch(intent)
             },
-            enabled = isOnline && city.isNotBlank(),
+            enabled = isOnline && city.isNotBlank() && !isLocating,
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Pokaż pogodę")
@@ -245,10 +286,19 @@ fun CityInputScreen(
 
         OutlinedButton(
             onClick = { handleLocationButtonClick() },
-            enabled = isOnline,
+            enabled = isOnline && !isLocating,
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Pogoda w moim miejscu")
+            if (isLocating) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Ustalanie położenia...")
+            } else {
+                Text("Pogoda w moim miejscu")
+            }
         }
 
         if (locationStatusMessage != null) {
