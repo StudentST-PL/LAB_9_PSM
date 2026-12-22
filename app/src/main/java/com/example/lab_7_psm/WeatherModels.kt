@@ -5,6 +5,8 @@ const val EXTRA_ERROR = "extra_error"
 const val PREFS_NAME = "weather_prefs"
 const val KEY_LAST_CITY = "last_city"
 
+const val KEY_LOCATION_PERMISSION_ASKED = "location_permission_asked"
+
 data class WeatherData(
     val cityName: String,
     val description: String,

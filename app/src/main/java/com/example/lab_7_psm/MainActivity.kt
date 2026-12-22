@@ -1,9 +1,15 @@
 package com.example.lab_7_psm
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -15,7 +21,42 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+
+private val LOCATION_PERMISSIONS = arrayOf(
+    Manifest.permission.ACCESS_FINE_LOCATION,
+    Manifest.permission.ACCESS_COARSE_LOCATION
+)
+
+private fun Context.findActivity(): Activity? {
+    var current: Context = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+private fun hasLocationPermission(context: Context): Boolean {
+    val fineGranted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_FINE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    val coarseGranted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.ACCESS_COARSE_LOCATION
+    ) == PackageManager.PERMISSION_GRANTED
+    return fineGranted || coarseGranted
+}
+
+private fun openAppSettings(context: Context) {
+    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    context.startActivity(intent)
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,12 +83,18 @@ fun CityInputScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val prefs = remember(context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
     val isOnline by remember(context) {
         observeNetworkAvailability(context)
     }.collectAsStateWithLifecycle(initialValue = true)
 
     var city by remember { mutableStateOf(initialCity) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var locationStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showLocationRationale by remember { mutableStateOf(false) }
 
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -55,6 +102,85 @@ fun CityInputScreen(
         if (result.resultCode == Activity.RESULT_CANCELED) {
             errorMessage = result.data?.getStringExtra(EXTRA_ERROR)
         }
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val fineGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarseGranted = permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+
+        locationStatusMessage = when {
+            fineGranted -> "Przyznano dokładne położenie – w zadaniu 2 pobierzemy tu współrzędne."
+            coarseGranted -> "Przyznano przybliżone położenie – to w zupełności wystarczy do pogody."
+            else -> "Odmówiono dostępu do położenia. Nadal możesz wpisać miasto ręcznie."
+        }
+    }
+
+    fun requestLocationPermissions() {
+        prefs.edit()
+            .putBoolean(KEY_LOCATION_PERMISSION_ASKED, true)
+            .apply()
+        locationPermissionLauncher.launch(LOCATION_PERMISSIONS)
+    }
+
+    fun handleLocationButtonClick() {
+        if (hasLocationPermission(context)) {
+            locationStatusMessage = "Uprawnienie do położenia jest już przyznane."
+            return
+        }
+
+        val activity = context.findActivity()
+        val shouldShowRationale = activity != null && (
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ) || ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+                )
+        val askedBefore = prefs.getBoolean(KEY_LOCATION_PERMISSION_ASKED, false)
+
+        when {
+            shouldShowRationale -> showLocationRationale = true
+            askedBefore -> {
+                Toast.makeText(
+                    context,
+                    "Uprawnienie do położenia jest zablokowane – otwieram ustawienia aplikacji.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                openAppSettings(context)
+            }
+            else -> requestLocationPermissions()
+        }
+    }
+
+    if (showLocationRationale) {
+        AlertDialog(
+            onDismissRequest = { showLocationRationale = false },
+            title = { Text("Dostęp do położenia") },
+            text = {
+                Text(
+                    "Lokalizacja jest potrzebna tylko po to, aby pobrać pogodę dla miejsca, w którym się znajdujesz, bez ręcznego wpisywania nazwy miasta."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLocationRationale = false
+                        requestLocationPermissions()
+                    }
+                ) {
+                    Text("Zapytaj ponownie")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLocationRationale = false }) {
+                    Text("Anuluj")
+                }
+            }
+        )
     }
 
     Column(
@@ -115,6 +241,22 @@ fun CityInputScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Pokaż pogodę")
+        }
+
+        OutlinedButton(
+            onClick = { handleLocationButtonClick() },
+            enabled = isOnline,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Pogoda w moim miejscu")
+        }
+
+        if (locationStatusMessage != null) {
+            Text(
+                text = locationStatusMessage!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }
