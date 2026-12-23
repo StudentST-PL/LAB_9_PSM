@@ -17,6 +17,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -132,9 +134,15 @@ fun CityInputScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val savedEnabled = prefs.getBoolean(KEY_WEATHER_ALERTS_ENABLED, false)
-                notificationsEnabled = savedEnabled &&
-                        WeatherNotifications.hasNotificationPermission(context) &&
+                val usable = WeatherNotifications.hasNotificationPermission(context) &&
                         WeatherNotifications.areNotificationsUsable(context)
+                notificationsEnabled = savedEnabled && usable
+
+                if (savedEnabled && usable) {
+                    WeatherWorkScheduler.schedulePeriodicCheck(context)
+                } else {
+                    WeatherWorkScheduler.cancelPeriodicCheck(context)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -245,6 +253,7 @@ fun CityInputScreen(
         if (!WeatherNotifications.areNotificationsUsable(context)) {
             notificationsEnabled = false
             prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
+            WeatherWorkScheduler.cancelPeriodicCheck(context)
             notificationStatusMessage =
                 "Powiadomienia aplikacji lub kanał „${WeatherNotifications.CHANNEL_NAME}” są wyłączone w ustawieniach systemowych."
             Toast.makeText(
@@ -258,8 +267,14 @@ fun CityInputScreen(
 
         notificationsEnabled = true
         prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, true).apply()
-        notificationStatusMessage =
-            "Powiadomienia włączone (kanał: „${WeatherNotifications.CHANNEL_NAME}”)."
+        WeatherWorkScheduler.schedulePeriodicCheck(context)
+
+        val savedCity = prefs.getString(KEY_LAST_CITY, "").orEmpty()
+        notificationStatusMessage = if (savedCity.isBlank()) {
+            "Alerty włączone – wyszukaj najpierw miasto, aby monitorować jego pogodę co 15 min."
+        } else {
+            "Alerty włączone dla „$savedCity” (sprawdzanie w tle co 15 min)."
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -270,6 +285,7 @@ fun CityInputScreen(
         } else {
             notificationsEnabled = false
             prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
+            WeatherWorkScheduler.cancelPeriodicCheck(context)
             notificationStatusMessage =
                 "Odmówiono zgody na powiadomienia. Reszta aplikacji działa bez zmian."
         }
@@ -370,6 +386,7 @@ fun CityInputScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -476,7 +493,8 @@ fun CityInputScreen(
                     } else {
                         notificationsEnabled = false
                         prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
-                        notificationStatusMessage = "Powiadomienia wyłączone."
+                        WeatherWorkScheduler.cancelPeriodicCheck(context)
+                        notificationStatusMessage = "Powiadomienia i sprawdzanie w tle wyłączone."
                     }
                 }
             )
@@ -501,6 +519,24 @@ fun CityInputScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text("Wyślij próbne powiadomienie")
+        }
+
+        OutlinedButton(
+            onClick = {
+                val savedCity = prefs.getString(KEY_LAST_CITY, "").orEmpty()
+                if (savedCity.isBlank()) {
+                    notificationStatusMessage =
+                        "Najpierw wyszukaj miasto przyciskiem „Pokaż pogodę”, żeby WorkManager miał co sprawdzać."
+                } else {
+                    WeatherWorkScheduler.enqueueOneTimeTestCheck(context)
+                    notificationStatusMessage =
+                        "Zlecono jednorazowe sprawdzenie dla „$savedCity” przez WorkManager (Logcat: WeatherWorker)."
+                }
+            },
+            enabled = notificationsEnabled,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Sprawdź w tle teraz (WorkManager)")
         }
 
         if (notificationStatusMessage != null) {

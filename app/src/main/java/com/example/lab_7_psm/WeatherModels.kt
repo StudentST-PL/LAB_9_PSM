@@ -14,6 +14,12 @@ const val EXTRA_LON = "extra_lon"
 const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
 
 const val KEY_WEATHER_ALERTS_ENABLED = "weather_alerts_enabled"
+
+const val KEY_LAST_BG_CITY = "last_bg_city"
+
+const val KEY_LAST_BG_TEMP = "last_bg_temp"
+
+const val KEY_LAST_BG_DESCRIPTION = "last_bg_description"
 data class WeatherData(
     val cityName: String,
     val description: String,
