@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.Toast
@@ -18,11 +19,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 
@@ -59,6 +64,19 @@ private fun openAppSettings(context: Context) {
     context.startActivity(intent)
 }
 
+private fun openNotificationSettings(context: Context) {
+    val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+            putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        }
+    } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", context.packageName, null)
+        }
+    }
+    context.startActivity(intent)
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,6 +103,7 @@ fun CityInputScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
     val prefs = remember(context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
@@ -98,6 +117,31 @@ fun CityInputScreen(
     var locationStatusMessage by remember { mutableStateOf<String?>(null) }
     var showLocationRationale by remember { mutableStateOf(false) }
     var isLocating by remember { mutableStateOf(false) }
+
+    var notificationsEnabled by remember {
+        mutableStateOf(
+            prefs.getBoolean(KEY_WEATHER_ALERTS_ENABLED, false) &&
+                    WeatherNotifications.hasNotificationPermission(context) &&
+                    WeatherNotifications.areNotificationsUsable(context)
+        )
+    }
+    var notificationStatusMessage by remember { mutableStateOf<String?>(null) }
+    var showNotificationRationale by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val savedEnabled = prefs.getBoolean(KEY_WEATHER_ALERTS_ENABLED, false)
+                notificationsEnabled = savedEnabled &&
+                        WeatherNotifications.hasNotificationPermission(context) &&
+                        WeatherNotifications.areNotificationsUsable(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val weatherLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -197,6 +241,78 @@ fun CityInputScreen(
         }
     }
 
+    fun enableNotificationsNow() {
+        if (!WeatherNotifications.areNotificationsUsable(context)) {
+            notificationsEnabled = false
+            prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
+            notificationStatusMessage =
+                "Powiadomienia aplikacji lub kanał „${WeatherNotifications.CHANNEL_NAME}” są wyłączone w ustawieniach systemowych."
+            Toast.makeText(
+                context,
+                "Włącz powiadomienia i kanał „${WeatherNotifications.CHANNEL_NAME}” w ustawieniach.",
+                Toast.LENGTH_SHORT
+            ).show()
+            openNotificationSettings(context)
+            return
+        }
+
+        notificationsEnabled = true
+        prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, true).apply()
+        notificationStatusMessage =
+            "Powiadomienia włączone (kanał: „${WeatherNotifications.CHANNEL_NAME}”)."
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            enableNotificationsNow()
+        } else {
+            notificationsEnabled = false
+            prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
+            notificationStatusMessage =
+                "Odmówiono zgody na powiadomienia. Reszta aplikacji działa bez zmian."
+        }
+    }
+
+    fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            prefs.edit()
+                .putBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, true)
+                .apply()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    fun handleEnableNotifications() {
+        if (WeatherNotifications.hasNotificationPermission(context)) {
+            enableNotificationsNow()
+            return
+        }
+
+        val activity = context.findActivity()
+        val shouldShowRationale = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                activity != null &&
+                ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.POST_NOTIFICATIONS
+                )
+        val askedBefore = prefs.getBoolean(KEY_NOTIFICATION_PERMISSION_ASKED, false)
+
+        when {
+            shouldShowRationale -> showNotificationRationale = true
+            askedBefore -> {
+                Toast.makeText(
+                    context,
+                    "Uprawnienie do powiadomień jest zablokowane – otwieram ustawienia.",
+                    Toast.LENGTH_SHORT
+                ).show()
+                openNotificationSettings(context)
+            }
+            else -> requestNotificationPermission()
+        }
+    }
+
     if (showLocationRationale) {
         AlertDialog(
             onDismissRequest = { showLocationRationale = false },
@@ -218,6 +334,33 @@ fun CityInputScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLocationRationale = false }) {
+                    Text("Anuluj")
+                }
+            }
+        )
+    }
+
+    if (showNotificationRationale) {
+        AlertDialog(
+            onDismissRequest = { showNotificationRationale = false },
+            title = { Text("Zgoda na powiadomienia") },
+            text = {
+                Text(
+                    "Powiadomienia służą wyłącznie do informowania o zauważalnej zmianie pogody. Jeśli odmówisz, reszta aplikacji będzie działać normalnie."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showNotificationRationale = false
+                        requestNotificationPermission()
+                    }
+                ) {
+                    Text("Zapytaj ponownie")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotificationRationale = false }) {
                     Text("Anuluj")
                 }
             }
@@ -304,6 +447,65 @@ fun CityInputScreen(
         if (locationStatusMessage != null) {
             Text(
                 text = locationStatusMessage!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+        Text(
+            text = "Powiadomienia",
+            style = MaterialTheme.typography.titleMedium
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Alerty o zmianie pogody",
+                style = MaterialTheme.typography.bodyLarge
+            )
+            Switch(
+                checked = notificationsEnabled,
+                onCheckedChange = { checked ->
+                    if (checked) {
+                        handleEnableNotifications()
+                    } else {
+                        notificationsEnabled = false
+                        prefs.edit().putBoolean(KEY_WEATHER_ALERTS_ENABLED, false).apply()
+                        notificationStatusMessage = "Powiadomienia wyłączone."
+                    }
+                }
+            )
+        }
+
+        OutlinedButton(
+            onClick = {
+                val result = WeatherNotifications.showWeatherNotification(
+                    context = context,
+                    title = "Pogoda się zmieniła",
+                    message = "Próbne powiadomienie: temperatura wzrosła z 18°C na 21°C."
+                )
+                notificationStatusMessage = when (result) {
+                    NotificationSendResult.Sent ->
+                        "Wysłano próbne powiadomienie w kanale „${WeatherNotifications.CHANNEL_NAME}”."
+                    NotificationSendResult.PermissionDenied ->
+                        "Brak zgody na powiadomienia – włącz przełącznik powyżej, aby poprosić o zgodę."
+                    NotificationSendResult.DisabledInSettings ->
+                        "Powiadomienia aplikacji lub kanał „${WeatherNotifications.CHANNEL_NAME}” są wyłączone w ustawieniach systemowych."
+                }
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Wyślij próbne powiadomienie")
+        }
+
+        if (notificationStatusMessage != null) {
+            Text(
+                text = notificationStatusMessage!!,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

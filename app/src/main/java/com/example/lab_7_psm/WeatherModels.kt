@@ -10,6 +10,10 @@ const val KEY_LOCATION_PERMISSION_ASKED = "location_permission_asked"
 const val EXTRA_LAT = "extra_lat"
 
 const val EXTRA_LON = "extra_lon"
+
+const val KEY_NOTIFICATION_PERMISSION_ASKED = "notification_permission_asked"
+
+const val KEY_WEATHER_ALERTS_ENABLED = "weather_alerts_enabled"
 data class WeatherData(
     val cityName: String,
     val description: String,
